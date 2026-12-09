@@ -1,0 +1,232 @@
+name: Watch SEQ GTFS file
+
+on:
+  schedule:
+    - cron: "0 0 * * *"   # daily at 00:00 UTC
+  workflow_dispatch:       # lets you run it manually from the Actions tab
+
+permissions:
+  contents: write          # needed to commit the updated file
+
+env:
+  FILE_URL: "https://gtfsrt.api.translink.com.au/gtfs/SEQ_SCH_GTFS.zip"
+  FILE_PATH: "watchSEQGTFS/SEQ_SCH_GTFS.zip"       # where the stored copy lives
+  CHANGELOG: "watchSEQGTFS/CHANGELOG.md"           # where changes are noted
+  ARCHIVE_DIR: "watchSEQGTFS/archive"              # archive/YYYY/MM/DD/ is created on each change
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repo
+        uses: actions/checkout@v4
+
+      - name: Download latest file
+        run: |
+          curl --fail --silent --show-error --location \
+               --retry 3 --retry-delay 5 \
+               -o "$RUNNER_TEMP/new_file.zip" "$FILE_URL"
+          # Make sure we really got a valid zip (not an error page)
+          unzip -tq "$RUNNER_TEMP/new_file.zip"
+
+      - name: Compare contents, log, and replace
+        id: compare
+        run: |
+          mkdir -p "$(dirname "$FILE_PATH")"
+          NOW=$(date -u +"%Y-%m-%d %H:%M UTC")
+          NEW="$RUNNER_TEMP/new_file.zip"
+          ENTRY="$RUNNER_TEMP/entry.md"
+          OLD_DIR="$RUNNER_TEMP/old_x"
+          NEW_DIR="$RUNNER_TEMP/new_x"
+          mkdir -p "$OLD_DIR" "$NEW_DIR"
+          unzip -q -o "$NEW" -d "$NEW_DIR"
+
+          NEW_SHA=$(sha256sum "$NEW" | cut -d' ' -f1)
+
+          if [ ! -f "$FILE_PATH" ]; then
+            {
+              echo "## $NOW"
+              echo
+              echo "Initial download of \`$FILE_URL\` (sha256 \`$NEW_SHA\`, $(stat -c%s "$NEW") bytes)."
+              echo
+              echo "Files: $(cd "$NEW_DIR" && find . -type f | sed 's|^\./||' | sort | paste -sd, - | sed 's/,/, /g')"
+              echo
+            } > "$ENTRY"
+          else
+            unzip -q -o "$FILE_PATH" -d "$OLD_DIR"
+
+            # Compare extracted contents, so re-zipping with new timestamps isn't flagged
+            if diff -rq "$OLD_DIR" "$NEW_DIR" > /dev/null; then
+              if cmp -s "$FILE_PATH" "$NEW"; then
+                echo "No changes."
+              else
+                echo "Zip bytes differ but contents are identical. Ignoring."
+              fi
+              echo "changed=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+
+            (cd "$OLD_DIR" && find . -type f | sort) > "$RUNNER_TEMP/old.list"
+            (cd "$NEW_DIR" && find . -type f | sort) > "$RUNNER_TEMP/new.list"
+
+            {
+              echo "## $NOW"
+              echo
+              echo "- Old sha256: \`$(sha256sum "$FILE_PATH" | cut -d' ' -f1)\` ($(stat -c%s "$FILE_PATH") bytes)"
+              echo "- New sha256: \`$NEW_SHA\` ($(stat -c%s "$NEW") bytes)"
+              echo
+
+              if [ -f "$NEW_DIR/feed_info.txt" ]; then
+                echo "feed_info.txt (new):"
+                echo '```'
+                cat "$NEW_DIR/feed_info.txt" | head -n 5
+                echo '```'
+                echo
+              fi
+
+              ADDED=$(comm -13 "$RUNNER_TEMP/old.list" "$RUNNER_TEMP/new.list" || true)
+              REMOVED=$(comm -23 "$RUNNER_TEMP/old.list" "$RUNNER_TEMP/new.list" || true)
+
+              if [ -n "$ADDED" ]; then
+                echo "**Files added:**"
+                echo "$ADDED" | sed 's|^\./|- |'
+                echo
+              fi
+              if [ -n "$REMOVED" ]; then
+                echo "**Files removed:**"
+                echo "$REMOVED" | sed 's|^\./|- |'
+                echo
+              fi
+
+              echo "**Files changed:**"
+              echo
+              CHANGED_ANY=false
+              while IFS= read -r f; do
+                o="$OLD_DIR/$f"; n="$NEW_DIR/$f"
+                if ! cmp -s "$o" "$n"; then
+                  CHANGED_ANY=true
+                  PLUS=$(diff "$o" "$n" | grep -c '^>' || true)
+                  MINUS=$(diff "$o" "$n" | grep -c '^<' || true)
+                  echo "- \`${f#./}\`: +$PLUS / -$MINUS lines ($(stat -c%s "$o") -> $(stat -c%s "$n") bytes)"
+                  # Short diff excerpt for small files only
+                  if [ "$(stat -c%s "$n")" -le 200000 ] && [ "$(stat -c%s "$o")" -le 200000 ]; then
+                    echo
+                    echo '  ```diff'
+                    diff -u "$o" "$n" | head -n 40 | sed 's/^/  /' || true
+                    echo '  ```'
+                  fi
+                fi
+              done < <(comm -12 "$RUNNER_TEMP/old.list" "$RUNNER_TEMP/new.list")
+              if [ "$CHANGED_ANY" = false ]; then
+                echo "- (none, only added/removed files)"
+              fi
+              echo
+            } > "$ENTRY"
+          fi
+
+          # Prepend entry to changelog (newest first)
+          touch "$CHANGELOG"
+          if [ -s "$CHANGELOG" ]; then
+            cat "$ENTRY" "$CHANGELOG" > "$RUNNER_TEMP/changelog.new"
+          else
+            { echo "# Change log for $FILE_URL"; echo; cat "$ENTRY"; } > "$RUNNER_TEMP/changelog.new"
+          fi
+          mv "$RUNNER_TEMP/changelog.new" "$CHANGELOG"
+
+          # Replace the stored file
+          cp "$NEW" "$FILE_PATH"
+
+          # Archive this version under archive/YYYY/MM/DD/ (only reached when something changed)
+          DAY_DIR="$ARCHIVE_DIR/$(date -u +%Y)/$(date -u +%m)/$(date -u +%d)"
+          mkdir -p "$DAY_DIR"
+          cp "$NEW" "$DAY_DIR/$(basename "$FILE_PATH")"
+          cp "$ENTRY" "$DAY_DIR/changes.md"
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Commit and push
+        if: steps.compare.outputs.changed == 'true'
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "$FILE_PATH" "$CHANGELOG" "$ARCHIVE_DIR"
+          git commit -m "Update $(basename "$FILE_PATH") ($(date -u +%F))"
+          git push
+
+      - name: Detect added/removed routes
+        id: routes
+        if: steps.compare.outputs.changed == 'true'
+        run: |
+          python3 - <<'PY'
+          import csv, os, sys
+
+          tmp = os.environ["RUNNER_TEMP"]
+
+          def load(d):
+              p = os.path.join(d, "routes.txt")
+              if not os.path.exists(p):
+                  return None
+              with open(p, newline="", encoding="utf-8-sig") as f:
+                  return {r["route_id"]: r for r in csv.DictReader(f)}
+
+          old = load(os.path.join(tmp, "old_x"))   # missing on the very first run
+          new = load(os.path.join(tmp, "new_x"))
+          if old is None or new is None:
+              sys.exit(0)
+
+          added = [new[k] for k in new if k not in old]
+          removed = [old[k] for k in old if k not in new]
+          if not added and not removed:
+              sys.exit(0)
+
+          def fmt(r):
+              return f"  - {r.get('route_short_name', '')} {r.get('route_long_name', '')} (route_id {r['route_id']})"
+
+          subject = f"SEQ GTFS: {len(added)} route(s) added, {len(removed)} removed"
+          body = []
+          if added:
+              body += ["New routes:"] + [fmt(r) for r in sorted(added, key=lambda r: r['route_id'])] + [""]
+          if removed:
+              body += ["Removed routes:"] + [fmt(r) for r in sorted(removed, key=lambda r: r['route_id'])] + [""]
+          server = os.environ["GITHUB_SERVER_URL"]
+          repo = os.environ["GITHUB_REPOSITORY"]
+          body.append(f"Changelog: {server}/{repo}/blob/HEAD/{os.environ['CHANGELOG']}")
+
+          with open(os.path.join(tmp, "route_email.txt"), "w") as f:
+              f.write(subject + "\n" + "\n".join(body))
+          with open(os.environ["GITHUB_OUTPUT"], "a") as o:
+              o.write("routes_changed=true\n")
+          PY
+
+      - name: Send email
+        if: steps.routes.outputs.routes_changed == 'true'
+        env:
+          SMTP_SERVER: ${{ secrets.SMTP_SERVER }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT }}
+          SMTP_USERNAME: ${{ secrets.SMTP_USERNAME }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+          EMAIL_TO: ${{ secrets.EMAIL_TO }}
+        run: |
+          python3 - <<'PY'
+          import os, smtplib, ssl
+          from email.message import EmailMessage
+
+          subject, body = open(os.path.join(os.environ["RUNNER_TEMP"], "route_email.txt")).read().split("\n", 1)
+          msg = EmailMessage()
+          msg["Subject"] = subject
+          msg["From"] = os.environ["SMTP_USERNAME"]
+          msg["To"] = os.environ["EMAIL_TO"]
+          msg.set_content(body)
+
+          host = os.environ["SMTP_SERVER"]
+          port = int(os.environ.get("SMTP_PORT") or 465)
+          ctx = ssl.create_default_context()
+          if port == 465:
+              with smtplib.SMTP_SSL(host, port, context=ctx) as s:
+                  s.login(os.environ["SMTP_USERNAME"], os.environ["SMTP_PASSWORD"])
+                  s.send_message(msg)
+          else:
+              with smtplib.SMTP(host, port) as s:
+                  s.starttls(context=ctx)
+                  s.login(os.environ["SMTP_USERNAME"], os.environ["SMTP_PASSWORD"])
+                  s.send_message(msg)
+          PY
