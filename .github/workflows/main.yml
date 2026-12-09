@@ -10,9 +10,9 @@ permissions:
 
 env:
   FILE_URL: "https://gtfsrt.api.translink.com.au/gtfs/SEQ_SCH_GTFS.zip"
-  FILE_PATH: "watchSEQGTFS/SEQ_SCH_GTFS.zip"       # where the stored copy lives
-  CHANGELOG: "watchSEQGTFS/CHANGELOG.md"           # where changes are noted
-  ARCHIVE_DIR: "watchSEQGTFS/archive"              # archive/YYYY/MM/DD/ is created on each change
+  FILE_PATH: "SEQ_SCH_GTFS.zip"       # where the stored copy lives
+  CHANGELOG: "CHANGELOG.md"           # where changes are noted
+  ARCHIVE_DIR: "archive/"              # archive/YYYY/MM/DD/ is created on each change
 
 jobs:
   check:
