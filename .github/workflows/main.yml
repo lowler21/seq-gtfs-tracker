@@ -7,12 +7,13 @@ on:
 
 permissions:
   contents: write          # needed to commit the updated file
+  issues: write            # needed to open an issue when a new route appears
 
 env:
   FILE_URL: "https://gtfsrt.api.translink.com.au/gtfs/SEQ_SCH_GTFS.zip"
-  FILE_PATH: "SEQ_SCH_GTFS.zip"       # where the stored copy lives
-  CHANGELOG: "CHANGELOG.md"           # where changes are noted
-  ARCHIVE_DIR: "archive/"              # archive/YYYY/MM/DD/ is created on each change
+  FILE_PATH: "SEQ_SCH_GTFS.zip"                    # where the stored copy lives
+  CHANGELOG: "CHANGELOG.md"                        # where changes are noted
+  ARCHIVE_DIR: "archive"                          # archive/YYYY/MM/DD/ is created on each change
 
 jobs:
   check:
@@ -195,6 +196,8 @@ jobs:
               f.write(subject + "\n" + "\n".join(body))
           with open(os.environ["GITHUB_OUTPUT"], "a") as o:
               o.write("routes_changed=true\n")
+              if added:
+                  o.write("routes_added=true\n")
           PY
 
       - name: Send email
@@ -230,3 +233,15 @@ jobs:
                   s.login(os.environ["SMTP_USERNAME"], os.environ["SMTP_PASSWORD"])
                   s.send_message(msg)
           PY
+
+      - name: Open issue for new routes
+        if: steps.routes.outputs.routes_added == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TITLE=$(head -n 1 "$RUNNER_TEMP/route_email.txt")
+          tail -n +2 "$RUNNER_TEMP/route_email.txt" > "$RUNNER_TEMP/issue_body.md"
+          gh issue create \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "$TITLE ($(date -u +%F))" \
+            --body-file "$RUNNER_TEMP/issue_body.md"
