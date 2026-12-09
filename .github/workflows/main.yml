@@ -2,18 +2,18 @@ name: Watch SEQ GTFS file
 
 on:
   schedule:
-    - cron: "0 0 * * *"   # daily at 00:00 UTC
-  workflow_dispatch:       # lets you run it manually from the Actions tab
+    - cron: "0 0 * * *"
+  workflow_dispatch:
 
 permissions:
-  contents: write          # needed to commit the updated file
-  issues: write            # needed to open an issue when a new route appears
+  contents: write
+  issues: write
 
 env:
   FILE_URL: "https://gtfsrt.api.translink.com.au/gtfs/SEQ_SCH_GTFS.zip"
-  FILE_PATH: "SEQ_SCH_GTFS.zip"                    # where the stored copy lives
-  CHANGELOG: "CHANGELOG.md"                        # where changes are noted
-  ARCHIVE_DIR: "archive"                          # archive/YYYY/MM/DD/ is created on each change
+  FILE_PATH: "SEQ_SCH_GTFS.zip"
+  CHANGELOG: "CHANGELOG.md"
+  ARCHIVE_DIR: "archive"
 
 jobs:
   check:
@@ -198,40 +198,6 @@ jobs:
               o.write("routes_changed=true\n")
               if added:
                   o.write("routes_added=true\n")
-          PY
-
-      - name: Send email
-        if: steps.routes.outputs.routes_changed == 'true'
-        env:
-          SMTP_SERVER: ${{ secrets.SMTP_SERVER }}
-          SMTP_PORT: ${{ secrets.SMTP_PORT }}
-          SMTP_USERNAME: ${{ secrets.SMTP_USERNAME }}
-          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
-          EMAIL_TO: ${{ secrets.EMAIL_TO }}
-        run: |
-          python3 - <<'PY'
-          import os, smtplib, ssl
-          from email.message import EmailMessage
-
-          subject, body = open(os.path.join(os.environ["RUNNER_TEMP"], "route_email.txt")).read().split("\n", 1)
-          msg = EmailMessage()
-          msg["Subject"] = subject
-          msg["From"] = os.environ["SMTP_USERNAME"]
-          msg["To"] = os.environ["EMAIL_TO"]
-          msg.set_content(body)
-
-          host = os.environ["SMTP_SERVER"]
-          port = int(os.environ.get("SMTP_PORT") or 465)
-          ctx = ssl.create_default_context()
-          if port == 465:
-              with smtplib.SMTP_SSL(host, port, context=ctx) as s:
-                  s.login(os.environ["SMTP_USERNAME"], os.environ["SMTP_PASSWORD"])
-                  s.send_message(msg)
-          else:
-              with smtplib.SMTP(host, port) as s:
-                  s.starttls(context=ctx)
-                  s.login(os.environ["SMTP_USERNAME"], os.environ["SMTP_PASSWORD"])
-                  s.send_message(msg)
           PY
 
       - name: Open issue for new routes
